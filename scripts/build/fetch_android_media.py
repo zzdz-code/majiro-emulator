@@ -31,7 +31,8 @@ def tree(repository):
 
 def main():
     root = ROOT / "references/player/ijk"
-    native_commit, native_tree = tree("Weiss-UltimateSavior/Tyranor-Next")
+    media_repository = "SIRENA-Core/Tyranor-Next"
+    native_commit, native_tree = tree(media_repository)
     upstream_commit, upstream_tree = tree("bilibili/ijkplayer")
     files = []
     for row in native_tree:
@@ -41,7 +42,7 @@ def main():
             "engine/src/main/jniLibs/arm64-v8a/libijksdl.so",
             "engine/src/main/jniLibs/arm64-v8a/libijkplayer.so",
         }:
-            files.append(("Weiss-UltimateSavior/Tyranor-Next", native_commit, row,
+            files.append((media_repository, native_commit, row,
                           root / "arm64-v8a" / Path(path).name))
     prefix = "android/ijkplayer/ijkplayer-java/src/main/java/"
     for row in upstream_tree:

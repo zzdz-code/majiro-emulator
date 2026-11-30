@@ -37,7 +37,9 @@ def core_inputs():
     return {path.relative_to(ROOT).as_posix():sha256(path)for path in sorted(paths)}
 
 
-def build(android=False):
+def build(android=False, *, android_only=False):
+    if android_only:
+        android = True
     inputs=core_inputs()
     evidence = archive_dir("player_core_build")
     definitions = opcode_table()
@@ -55,49 +57,52 @@ def build(android=False):
     story_saves=ROOT/"player/core/majiro_story_save.cpp"
     image_cli = ROOT / "player/core/image_probe_main.cpp"
     cli = ROOT / "player/core/probe_main.cpp"
-    env = msvc_environment()
-    compiler = Path(env["VCTOOLSINSTALLDIR"]) / "bin/Hostx64/x64/cl.exe"
-    executable = evidence / "majiro_probe.exe"
-    command = [
-        str(compiler), "/nologo", "/O2", "/EHsc", "/std:c++20", "/MT", "/utf-8",
-        "/I" + str(evidence), str(core), str(images), str(cli),
-        "/Fo" + str(evidence) + os.sep, "/Fe" + str(executable),
-    ]
-    result = subprocess.run(command, cwd=evidence, env=env, capture_output=True)
-    (evidence / "compile_pc.txt").write_bytes(result.stdout + result.stderr)
-    if result.returncode:
-        raise RuntimeError("PC core compilation failed: " + str(evidence / "compile_pc.txt"))
-    destination = ROOT / "resources/player/majiro_probe.exe"
-    atomic_bytes(destination, executable.read_bytes())
-    executable.unlink()
-    image_executable = evidence / "majiro_image_probe.exe"
-    image_command = [
-        str(compiler), "/nologo", "/O2", "/EHsc", "/std:c++20", "/MT", "/utf-8",
-        "/I" + str(evidence), str(core), str(images), str(image_cli),
-        "/Fo" + str(evidence) + os.sep, "/Fe" + str(image_executable),
-    ]
-    result = subprocess.run(image_command, cwd=evidence, env=env, capture_output=True)
-    (evidence / "compile_pc_image.txt").write_bytes(result.stdout + result.stderr)
-    if result.returncode:
-        raise RuntimeError("PC image core compilation failed: " + str(evidence / "compile_pc_image.txt"))
-    image_destination = ROOT / "resources/player/majiro_image_probe.exe"
-    atomic_bytes(image_destination, image_executable.read_bytes())
-    image_executable.unlink()
-    for path in evidence.glob("*.obj"):
-        path.unlink()
     report = {
         "schema": 1, "timestamp": timestamp(), "status": "passed",
-        "primary_target": "android-arm64", "pc_role": "debug_probe",
-        "probe": str(destination), "probe_sha256": sha256(destination),
-        "source_sha256": {str(p.relative_to(ROOT)): sha256(p) for p in (
-            core, ROOT / "player/core/majiro_core.hpp", images,saves,ROOT/"player/core/majiro_save.hpp",
-            story_saves,ROOT/"player/core/majiro_story_save.hpp",
-            ROOT / "player/core/majiro_image.hpp", image_cli, cli,
-            ROOT / "references/majiro-py/opcodes.py")},
-        "build_evidence": str(evidence), "android": "not_built", "playable": False,
-        "image_probe": str(image_destination), "image_probe_sha256": sha256(image_destination),
-        "input_sha256":inputs,
+        "primary_target": "android-arm64", "android": "not_built", "playable": False,
+        "build_evidence": str(evidence), "input_sha256": inputs,
     }
+    if not android_only:
+        env = msvc_environment()
+        compiler = Path(env["VCTOOLSINSTALLDIR"]) / "bin/Hostx64/x64/cl.exe"
+        executable = evidence / "majiro_probe.exe"
+        command = [
+            str(compiler), "/nologo", "/O2", "/EHsc", "/std:c++20", "/MT", "/utf-8",
+            "/I" + str(evidence), str(core), str(images), str(cli),
+            "/Fo" + str(evidence) + os.sep, "/Fe" + str(executable),
+        ]
+        result = subprocess.run(command, cwd=evidence, env=env, capture_output=True)
+        (evidence / "compile_pc.txt").write_bytes(result.stdout + result.stderr)
+        if result.returncode:
+            raise RuntimeError("PC core compilation failed: " + str(evidence / "compile_pc.txt"))
+        destination = ROOT / "resources/player/majiro_probe.exe"
+        atomic_bytes(destination, executable.read_bytes())
+        executable.unlink()
+        image_executable = evidence / "majiro_image_probe.exe"
+        image_command = [
+            str(compiler), "/nologo", "/O2", "/EHsc", "/std:c++20", "/MT", "/utf-8",
+            "/I" + str(evidence), str(core), str(images), str(image_cli),
+            "/Fo" + str(evidence) + os.sep, "/Fe" + str(image_executable),
+        ]
+        result = subprocess.run(image_command, cwd=evidence, env=env, capture_output=True)
+        (evidence / "compile_pc_image.txt").write_bytes(result.stdout + result.stderr)
+        if result.returncode:
+            raise RuntimeError("PC image core compilation failed: " + str(evidence / "compile_pc_image.txt"))
+        image_destination = ROOT / "resources/player/majiro_image_probe.exe"
+        atomic_bytes(image_destination, image_executable.read_bytes())
+        image_executable.unlink()
+        for path in evidence.glob("*.obj"):
+            path.unlink()
+        report.update({
+            "pc_role": "debug_probe",
+            "probe": str(destination), "probe_sha256": sha256(destination),
+            "source_sha256": {str(p.relative_to(ROOT)): sha256(p) for p in (
+                core, ROOT / "player/core/majiro_core.hpp", images,saves,ROOT/"player/core/majiro_save.hpp",
+                story_saves,ROOT/"player/core/majiro_story_save.hpp",
+                ROOT / "player/core/majiro_image.hpp", image_cli, cli,
+                ROOT / "references/majiro-py/opcodes.py")},
+            "image_probe": str(image_destination), "image_probe_sha256": sha256(image_destination),
+        })
     if android:
         config = read_json(ROOT / "reports/android_toolchain.json")
         if config["status"] != "ready":
@@ -127,13 +132,16 @@ def build(android=False):
     if inputs!=core_inputs():
         raise RuntimeError("native core inputs changed during compilation; rebuild before packaging")
     write_json(ROOT / "reports/player_core_build.json", report)
-    print("PC debug probe:", destination)
+    if not android_only:
+        print("PC debug probe:", destination)
     print("Android:", report["android"])
     return report
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--android", action="store_true")
+    targets = parser.add_mutually_exclusive_group()
+    targets.add_argument("--android", action="store_true", help="Build the PC probe and Android core")
+    targets.add_argument("--android-only", action="store_true", help="Build the Android core without MSVC")
     args = parser.parse_args()
-    build(args.android)
+    build(args.android, android_only=args.android_only)

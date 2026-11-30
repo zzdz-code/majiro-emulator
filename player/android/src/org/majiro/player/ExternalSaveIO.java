@@ -28,7 +28,8 @@ public final class ExternalSaveIO {
     }
     private ExternalSaveIO(){}
     public static String exchange(final Activity activity,String action,String data) throws Exception {
-        if(!action.equals("save")&&!action.equals("load"))throw new IllegalArgumentException("external save action");
+        if(!action.equals("save")&&!action.equals("load")&&!action.equals("windows"))
+            throw new IllegalArgumentException("external save action");
         if(data==null||data.length()>LIMIT)throw new IllegalArgumentException("external save size bound");
         final Request request=new Request(action,data);
         synchronized(ExternalSaveIO.class){
@@ -41,7 +42,8 @@ public final class ExternalSaveIO {
             synchronized(ExternalSaveIO.class){if(pending!=request)return;}
             try{
                 Intent intent=new Intent(request.action.equals("save")?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/octet-stream");
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType(request.action.equals("windows")?"*/*":"application/octet-stream");
                 if(request.action.equals("save"))intent.putExtra(Intent.EXTRA_TITLE,"majiro-checkpoint.mjsav");
                 activity.startActivityForResult(intent,request.requestCode);
             }catch(Exception failure){finish(request,"CANCEL",failure);}
@@ -97,7 +99,8 @@ public final class ExternalSaveIO {
                         byte[] buffer=new byte[65536];int count;
                         while((count=stream.read(buffer))!=-1){
                             if(request.cancelled)break;
-                            if(bytes.size()>LIMIT-count)throw new IllegalArgumentException("external save size bound");
+                            int limit=request.action.equals("windows")?4*1024*1024:LIMIT;
+                            if(bytes.size()>limit-count)throw new IllegalArgumentException("external save size bound");
                             bytes.write(buffer,0,count);
                         }
                     }

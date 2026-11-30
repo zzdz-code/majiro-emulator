@@ -203,15 +203,16 @@ function M.install(define,state,options,providers,graphics)
     command_batches(commands,function(batch)objects[#objects+1]=store:put(codec.encode(batch))end)
     return objects
   end
-  local function profile(vm)
+  local function profile(vm,persistent,progress)
+    persistent=persistent or vm.globals[0]
     local tokens={}
     for at,binding in pairs(state.preference_bindings)do
-      local value=vm.globals[0][binding.hash]
+      local value=persistent[binding.hash]
       if type(value)=='number'or type(value)=='string'then tokens[at]=value end
     end
     return {registry=codec.clone(state.registry),settings=codec.clone(state.settings),
-      progress=codec.clone(state.progress),preference_tokens=tokens,
-      persistent_globals=codec.clone(vm.globals[0])}
+      progress=codec.clone(progress or state.progress),preference_tokens=tokens,
+      persistent_globals=codec.clone(persistent)}
   end
   local function save(vm,args)
     assert(#args==1)
@@ -670,8 +671,16 @@ function M.install(define,state,options,providers,graphics)
       staged_restore(vm,plan.packet,plan.commands,saved_persistent,plan.native_rebuild)
       return 0
     end,
-    flush=function(vm)
-      if not store or not state.persist_dirty then return end
+    import_native_globals=function(vm,manifest,system_native,readmarks_native)
+      assert(store,'persistent save storage is unavailable')
+      native_importer=native_importer or options.modules('runtime/majiro_native_import.lua').new(options)
+      local globals,progress=native_importer.plan_globals(manifest,vm,state,system_native,readmarks_native)
+      local candidate=codec.clone(index);candidate.profile=profile(vm,globals,progress)
+      publish(candidate)
+      vm.globals[0]=globals;state.progress=progress;state.persist_dirty=false
+    end,
+    flush=function(vm,force)
+      if not store or not (force or state.persist_dirty)then return end
       local candidate=codec.clone(index);candidate.profile=profile(vm)
       publish(candidate);state.persist_dirty=false
     end,

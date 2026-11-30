@@ -1,6 +1,76 @@
 -- Native frame/stack layout is projected into explicit Lua frames. All source
 -- positions and type allocations are checked before the live VM is changed.
 local M={}
+function M.value_mapper(manifest,live_vm,state,load,system_native,value)
+  -- Windows serializes process-local page/sprite pointers as integers.
+  local replacements={}
+  for _,binding in ipairs(manifest.resource_globals or{})do
+    local hash=assert(tonumber(binding.hash,16),'invalid native resource global')
+    local owner=load(binding.script)
+    local row=owner.code[assert(owner.positions[binding.offset],'native resource assignment moved')]
+    assert(row[2]==0x1b0 and math.floor(row[3]/32)%8==0 and row[4]==hash,
+      'native resource binding is not the verified persistent assignment')
+    local current=live_vm.globals[0][hash]
+    local resources=({page=state.pages,sprite=state.sprites})[binding.kind]
+    assert(resources and resources[current]and current==binding.current_value,
+      'native resource binding no longer owns a live resource')
+    assert(type(binding.native_value)=='number'and binding.native_value%1==0,
+      'native resource pointer invalid')
+    local found=false
+    for _,saved in ipairs(system_native and system_native.variables or{})do
+      if tonumber(saved.hash,16)==hash then
+        assert(saved.native_type==0 and saved.value==binding.native_value,
+          'native resource pointer differs from verified system save')
+        found=true;break
+      end
+    end
+    assert(found,'native resource global absent from system save')
+    assert(replacements[binding.native_value]==nil or replacements[binding.native_value]==current,
+      'native resource pointer has conflicting bindings')
+    replacements[binding.native_value]=current
+  end
+  return function(row)
+    local result,tag=value(row)
+    if tag==0 then result=replacements[result]or result
+    elseif tag==3 then
+      for key,item in pairs(result.values)do result.values[key]=replacements[item]or item end
+    end
+    return result,tag
+  end
+end
+
+function M.apply_progress(manifest,system_native,marks,progress,globals,imported,load,decode)
+  if system_native then
+    assert(system_native.format=='MajiroSysV1.100'and
+      system_native.source_sha256==manifest.system_save_sha256,'native system save identity differs')
+    for _,row in ipairs(system_native.variables)do
+      globals[assert(tonumber(row.hash,16),'invalid native system hash')]=imported(row)
+    end
+    progress.native_pictures=progress.native_pictures or{}
+    for _,hash in ipairs(system_native.picture_basename_hashes or{})do
+      progress.native_pictures[assert(tonumber(hash,16),'invalid native picture hash')]=true
+    end
+  end
+  if not marks then return end
+  assert(marks.format=='Majiro native readmarks'and marks.source_sha256==manifest.readmarks_sha256,
+    'native readmark identity differs')
+  progress.lines=progress.lines or{};progress.read=progress.read or{};progress.scripts=progress.scripts or{}
+  for _,record in ipairs(marks.records)do
+    local script=load(decode(record.script_bytes_hex))
+    assert(script.line_count==record.line_count,'native readmark source line count differs')
+    local marked={};for _,line in ipairs(record.marked_line_ids)do marked[line]=true end
+    local line=0
+    for _,row in ipairs(script.code)do
+      if row[2]==0x83a then line=row[3]>=32768 and row[3]-65536 or row[3]end
+      if marked[line]then
+        progress.lines[script.source_sha256..':'..line]=true
+        if row[2]==0x840 then progress.read[script.name..':'..row[1]]=true end
+      end
+    end
+    progress.scripts[script.name:lower()]=true
+  end
+end
+
 function M.plan(native,manifest,baseline,live_vm,options,decode,value,reset_objects,system_native,readmarks_native)
   local codec=options.modules('runtime/majiro_codec.lua')
   local packet=codec.clone(baseline)
@@ -43,43 +113,7 @@ function M.plan(native,manifest,baseline,live_vm,options,decode,value,reset_obje
   -- Preserve the source libraries and event registrations initialized by this
   -- exact game. HOT_RESET is the original scene reconstruction boundary.
   for _,record in ipairs(baseline.vm.scripts)do load(record.name)end
-  -- Windows serializes process-local page/sprite pointers as integers. A
-  -- verified source manifest binds their global assignment sites to resources
-  -- rebuilt by this process; copying those old pointers would poison HOT_RESET.
-  local replacements={}
-  for _,binding in ipairs(manifest.resource_globals or{})do
-    local hash=assert(tonumber(binding.hash,16),'invalid native resource global')
-    local owner=load(binding.script)
-    local row=owner.code[assert(owner.positions[binding.offset],'native resource assignment moved')]
-    assert(row[2]==0x1b0 and math.floor(row[3]/32)%8==0 and row[4]==hash,
-      'native resource binding is not the verified persistent assignment')
-    local current=live_vm.globals[0][hash]
-    local resources=({page=baseline.state.pages,sprite=baseline.state.sprites})[binding.kind]
-    assert(resources and resources[current]and current==binding.current_value,
-      'native resource binding no longer owns a live resource')
-    assert(type(binding.native_value)=='number'and binding.native_value%1==0,
-      'native resource pointer invalid')
-    local found=false
-    for _,saved in ipairs(system_native and system_native.variables or{})do
-      if tonumber(saved.hash,16)==hash then
-        assert(saved.native_type==0 and saved.value==binding.native_value,
-          'native resource pointer differs from verified system save')
-        found=true;break
-      end
-    end
-    assert(found,'native resource global absent from system save')
-    assert(replacements[binding.native_value]==nil or replacements[binding.native_value]==current,
-      'native resource pointer has conflicting bindings')
-    replacements[binding.native_value]=current
-  end
-  local function imported(row)
-    local result,tag=value(row)
-    if tag==0 then result=replacements[result]or result
-    elseif tag==3 then
-      for key,item in pairs(result.values)do result.values[key]=replacements[item]or item end
-    end
-    return result,tag
-  end
+  local imported=M.value_mapper(manifest,live_vm,baseline.state,load,system_native,value)
   local raw=native.groups[3].common_value_view.variables
   local slots,tags={},{}
   for i,row in ipairs(raw)do slots[i],tags[i]=imported(row)end
@@ -165,7 +199,8 @@ function M.plan(native,manifest,baseline,live_vm,options,decode,value,reset_obje
   -- Original save_point captures the PC at the syscall. Its argument(s) are
   -- still in the native stack; consume them and resume after that instruction.
   local top=frames[#frames];local script=load(top.script);local row=script.code[script.positions[top.offset]]
-  if(row[2]==0x834 or row[2]==0x835)and row[3]==0xf8004c93 then
+  if(row[2]==0x834 or row[2]==0x835)and
+    (row[3]==0xf8004c93 or row[3]==0xf8004993)then
     local argc=row[4]
     assert(#stack-top.stack_base>=argc,'native save_point arguments missing')
     for _=1,argc do stack_types[#stack]=nil;table.remove(stack)end
@@ -190,38 +225,9 @@ function M.plan(native,manifest,baseline,live_vm,options,decode,value,reset_obje
     sprite.transform_sequences=nil;sprite.tweens={};sprite.hidden=0
   end
   packet.state.media=codec.clone(options.native_initial_state.media)
-  if system_native then
-    assert(system_native.format=='MajiroSysV1.100'and
-      system_native.source_sha256==manifest.system_save_sha256,'native system save identity differs')
-    reset_objects()
-    for _,row in ipairs(system_native.variables)do
-      globals[0][assert(tonumber(row.hash,16),'invalid native system hash')]=imported(row)
-    end
-    packet.state.progress.native_pictures=packet.state.progress.native_pictures or{}
-    for _,hash in ipairs(system_native.picture_basename_hashes or{})do
-      packet.state.progress.native_pictures[assert(tonumber(hash,16),'invalid native picture hash')]=true
-    end
-  end
-  if readmarks_native then
-    assert(readmarks_native.format=='Majiro native readmarks'and
-      readmarks_native.source_sha256==manifest.readmarks_sha256,'native readmark identity differs')
-    local progress=packet.state.progress
-    progress.lines=progress.lines or{};progress.read=progress.read or{};progress.scripts=progress.scripts or{}
-    for _,record in ipairs(readmarks_native.records)do
-      local script=load(script_name(record.script_bytes_hex))
-      assert(script.line_count==record.line_count,'native readmark source line count differs')
-      local marked={};for _,line in ipairs(record.marked_line_ids)do marked[line]=true end
-      local line=0
-      for _,row in ipairs(script.code)do
-        if row[2]==0x83a then line=row[3]>=32768 and row[3]-65536 or row[3]end
-        if marked[line]then
-          progress.lines[script.source_sha256..':'..line]=true
-          if row[2]==0x840 then progress.read[script.name..':'..row[1]]=true end
-        end
-      end
-      progress.scripts[script.name:lower()]=true
-    end
-  end
+  reset_objects()
+  M.apply_progress(manifest,system_native,readmarks_native,packet.state.progress,
+    globals[0],imported,load,script_name)
   -- Header media fields are fixed by native V1.103/V1.105 capture evidence.
   local audio=count+28
   local requests={}

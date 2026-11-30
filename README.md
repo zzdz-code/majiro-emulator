@@ -25,6 +25,22 @@
   - ARM64 平台采用 NEON 像素混合加速与局部纹理刷新，降低画面合成耗时并提升续航。
   - 支持作为 **TyranorNext** 的第三方运行时模块被直接调用启动（包名 `com.tyranor.runtime.majiro`）。
 
+## 导入 Windows 存档
+
+在电脑上用保存这些存档时使用的游戏目录准备导入包。可以选择一个剧情存档、
+全局系统进度和已读记录，也可以只准备其中一类。以下为 PowerShell 示例。
+
+```powershell
+python scripts/convert/prepare_windows_import.py --game "D:\Games\MyGame" --exe "D:\Games\MyGame\game.exe" --story "D:\Games\MyGame\savedata\majiro_0101.sav" --system "D:\Games\MyGame\savedata\majiro_system.mss" --readmarks "D:\Games\MyGame\savedata\majiro_readmark.mss" --output windows-save.mjimport
+```
+
+只导入全局进度时，省略 `--story`。如果 Windows 使用松散的更新脚本，
+用 `--overlay` 指定该目录，并确认安卓端使用相同版本的脚本。
+
+把 `.mjimport` 文件复制到安卓设备。在标题画面或正文等待输入时，打开侧栏并选择
+**导入 Windows 存档**。剧情恢复后可在游戏内另存为新档。全局系统变量和已读记录
+会写入当前文本模式的进度，保留原有安卓剧情存档槽位。
+
 ## 项目目录
 
 - `player/`：模拟器核心代码、Lua 运行时与 Android 客户端源码

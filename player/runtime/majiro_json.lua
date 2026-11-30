@@ -39,8 +39,8 @@ local function utf8(code)
   elseif code<65536 then return string.char(224+math.floor(code/4096),128+math.floor(code/64)%64,128+code%64)
   else return string.char(240+math.floor(code/262144),128+math.floor(code/4096)%64,128+math.floor(code/64)%64,128+code%64)end
 end
-function M.decode(source)
-  assert(type(source)=='string'and #source<=1024*1024,'JSON input byte limit')
+function M.decode(source,byte_limit,item_limit)
+  assert(type(source)=='string'and #source<=(byte_limit or 1024*1024),'JSON input byte limit')
   local at,count=1,0
   local function whitespace()while source:sub(at,at):match('[ \t\r\n]')do at=at+1 end end
   local parse
@@ -71,7 +71,7 @@ function M.decode(source)
     error('JSON unterminated string')
   end
   parse=function(depth)
-    assert(depth<32,'JSON nesting limit');count=count+1;assert(count<=100000,'JSON item limit');whitespace()
+    assert(depth<32,'JSON nesting limit');count=count+1;assert(count<=(item_limit or 100000),'JSON item limit');whitespace()
     local char=source:sub(at,at)
     if char=='"'then return text()
     elseif char=='{'or char=='['then
@@ -94,7 +94,8 @@ function M.decode(source)
     elseif source:sub(at,at+4)=='false'then at=at+5;return false
     elseif source:sub(at,at+3)=='null'then at=at+4;return nil
     else
-      local token=source:sub(at):match('^%-?%d+%.?%d*[eE]?[+-]?%d*')
+      local first,last=source:find('^%-?%d+%.?%d*[eE]?[+-]?%d*',at)
+      local token=first and source:sub(first,last)
       assert(token and not token:match('^%-?0%d')and not token:match('%.$'),'JSON number expected')
       local number=tonumber(token);assert(number and number==number and number~=math.huge and number~=-math.huge,'JSON invalid number')
       at=at+#token;return number

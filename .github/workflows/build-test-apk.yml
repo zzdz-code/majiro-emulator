@@ -1,0 +1,45 @@
+name: Build Majiro test APK
+
+'on':
+  push:
+    branches: [build-apk]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Check out Majiro
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+
+      - name: Build and verify the ARM64 test APK
+        shell: pwsh
+        run: |
+          $jdk = $env:JAVA_HOME_21_X64
+          $sdk = $env:ANDROID_HOME
+          if (-not $jdk -or -not $sdk) {
+            throw 'The hosted Windows image is missing JDK 21 or the Android SDK.'
+          }
+          $tools = Join-Path $env:RUNNER_TEMP 'majiro-tools'
+          python -B scripts/build/build_recovery_apk.py --java "$jdk" --sdk "$sdk" --tools "$tools"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload the verified APK
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: majiro-Recovery-arm64-v8a
+          path: resources/player/android/majiro-Recovery.apk
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

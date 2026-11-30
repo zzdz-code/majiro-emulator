@@ -249,11 +249,13 @@ public final class GameBridge {
     }
     public static void reportWindowMenuResult(String result){
         if("queued".equals(result))return;
+        final String importPrefix="windows-import:";
+        final String message=result!=null&&result.startsWith(importPrefix)
+            ?result.substring(importPrefix.length()):"当前页面暂时无法打开这个游戏菜单";
         Context current=context;
         if(current instanceof Activity)((Activity)current).runOnUiThread(()->{
             if(!((Activity)current).isFinishing())
-                android.widget.Toast.makeText(current,"当前页面暂时无法打开这个游戏菜单",
-                    android.widget.Toast.LENGTH_SHORT).show();
+                android.widget.Toast.makeText(current,message,android.widget.Toast.LENGTH_LONG).show();
         });
     }
     public static boolean applyTextMode(String requested){

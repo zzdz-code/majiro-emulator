@@ -91,6 +91,25 @@ function M.new(options)
     return header
   end
   local api={}
+  function api.plan_globals(manifest,live_vm,state,system_native,readmarks_native)
+    assert(manifest.schema==1 and manifest.source_identity==options.source_identity
+      and manifest.verified_same_script_version==true and digest(manifest.native_exe_sha256),
+      'native global import source version differs')
+    local function load(name)
+      local script=live_vm.loader(name)
+      identity(manifest,script)
+      script.positions={}
+      for index,row in ipairs(script.code)do script.positions[row[1]]=index end
+      return script
+    end
+    objects={}
+    local module=options.modules('runtime/majiro_native_state.lua')
+    local imported=module.value_mapper(manifest,live_vm,state,load,system_native,value)
+    local globals,progress=codec.clone(live_vm.globals[0]),codec.clone(state.progress)
+    module.apply_progress(manifest,system_native,readmarks_native,progress,globals,imported,load,
+      function(hex)return (options.native_decode_bytes or options.decode_bytes)(unhex(hex))end)
+    return globals,progress
+  end
   function api.plan(native,manifest,baseline,live_vm,system_native,readmarks_native)
     assert(type(manifest)=='table'and manifest.schema==1 and manifest.source_identity==options.source_identity,
       'native import requires an explicit matching source-version manifest')

@@ -1,5 +1,6 @@
 #include "../core/majiro_core.hpp"
 #include "../core/majiro_image.hpp"
+#include "../core/majiro_story_save.hpp"
 #include "../core/image_resource.hpp"
 #include "../core/lua_script.hpp"
 #include "../core/portable_pixels.hpp"
@@ -968,6 +969,27 @@ int external_save(lua_State* state){
     auto text=native_string(result);env->DeleteLocalRef(result);
     lua_pushlstring(state,text.data(),text.size());return 1;
 }
+int windows_save_descriptor(lua_State* state) {
+    const auto kind = argument(state, 1);
+    size_t size = 0;
+    const char* data = luaL_checklstring(state, 2, &size);
+    need(size > 0 && size <= 1024u * 1024, "Windows save input size limit");
+    const std::vector<uint8_t> bytes(data, data + size);
+    std::string descriptor;
+    if (kind == "story")
+        descriptor = majiro::native_story_save_json(majiro::read_native_story_save(bytes));
+    else if (kind == "system")
+        descriptor = majiro::native_system_save_json(majiro::read_native_system_save(bytes));
+    else if (kind == "readmarks")
+        descriptor = majiro::native_readmarks_json(majiro::read_native_readmarks(bytes));
+    else
+        throw std::invalid_argument("unknown Windows save type");
+    need(descriptor.size() <= 4u * 1024 * 1024, "Windows save descriptor size limit");
+    const auto digest = hash(bytes);
+    lua_pushlstring(state, descriptor.data(), descriptor.size());
+    lua_pushlstring(state, digest.data(), digest.size());
+    return 2;
+}
 int storage(lua_State* state) {
     const auto request=argument(state,1);
     // Hash requests carry raw bytes, including NUL and invalid UTF-8. Converting
@@ -1334,6 +1356,7 @@ void host_functions() {
     HOST(script_file_read);HOST(script_file_write);
     HOST(member_names); HOST(identity); HOST(engine_requirements); HOST(image_metadata); HOST(image_asset); HOST(script);
     HOST(graphics); HOST(storage);HOST(external_save); HOST(dialog);HOST(platform); HOST(debug_output);HOST(startup_phase); HOST(load_font);
+    HOST(windows_save_descriptor);
     HOST(wallpaper); HOST(change_cursor);
     HOST(resize_window);
     HOST(font_filter);

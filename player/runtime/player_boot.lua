@@ -100,6 +100,7 @@ local options={
   screen_fit=HOST.screen_fit,
   file_read=HOST.script_file_read,file_write=HOST.script_file_write,
   external_save=HOST.external_save,
+  windows_save_descriptor=HOST.windows_save_descriptor,
   registry=persisted.registry,progress=persisted.progress,saved_settings=persisted.settings,
   preference_tokens=not persisted.persistent_globals and persisted.preference_tokens or nil,
   store=store,set_clock=function(value)clock=value;HOST.set_clock(value)end,
@@ -209,9 +210,30 @@ end
 vm:begin('start.mjo')
 startup_phase('ready')
 function PLAYER_SIZE()return configuration.width,configuration.height end
+local function import_windows_save()
+  local state=system.state
+  if vm.status~='running' or state.shutdown_requested or system.dialogs.active() or
+     vm.modal_dialog or vm.external_checker or (state.modal_stack and #state.modal_stack>0) or
+     not (state.ui_waiting or state.reading_wait) then
+    return 'windows-import:请在标题画面或正文停下来后导入'
+  end
+  local ok,result=pcall(function()
+    local document=options.external_save('windows','')
+    if document=='CANCEL'then return nil end
+    assert(document:sub(1,3)=='OK\n','无法读取导入文件')
+    return module('runtime/majiro_windows_import.lua').run(document:sub(4),vm,system,options)
+  end)
+  if ok then return result and 'windows-import:'..result or 'queued' end
+  if HOST.debug_output then HOST.debug_output('Windows save import: '..tostring(result),'',0)end
+  return 'windows-import:导入失败。请核对游戏版本及存档文件'
+end
 function PLAYER_TICK(now,event)
   clock=now
   update_online()
+  if event and event.window_command==101 then
+    event.window_command=0
+    system.state.window_menu_result=import_windows_save()
+  end
   system.poll(vm,event)
   local requested=system.state.settings.font_quality
   if requested~=nil then

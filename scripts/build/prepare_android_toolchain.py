@@ -11,10 +11,9 @@ from urllib.request import getproxies
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "convert"))
 from port_common import ROOT, archive_dir, timestamp, write_json
 
-PACKAGES = ["ndk;28.2.13676358", "cmake;3.31.6", "platforms;android-36", "build-tools;36.0.0"]
+PACKAGES = ["ndk;28.2.13676358", "platforms;android-36", "build-tools;36.0.0"]
 REQUIRED = {
     "ndk;28.2.13676358": ["toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe"],
-    "cmake;3.31.6": ["bin/cmake.exe"],
     "platforms;android-36": ["android.jar"],
     "build-tools;36.0.0": ["aapt2.exe", "lib/apksigner.jar", "lib/d8.jar"],
 }
