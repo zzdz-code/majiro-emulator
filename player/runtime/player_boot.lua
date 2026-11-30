@@ -9,7 +9,8 @@ end
 local mode=HOST.text_mode and HOST.text_mode()or'original'
 local patch_config={raw_metadata='',text_adapter={kind='',path=''}}
 if mode=='local'then
-  patch_config=module('runtime/majiro_json.lua').decode(assert(HOST.patch_configuration(),'patch manifest configuration missing'))
+  local manifest=assert(HOST.patch_configuration(),'patch manifest configuration missing')
+  patch_config=module('runtime/majiro_json.lua').decode(manifest)
 end
 local resources=module('runtime/majiro_text_resources.lua').new(mode,patch_config,HOST,module)
 startup_phase('patch')
