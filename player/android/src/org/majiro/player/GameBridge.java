@@ -859,8 +859,13 @@ public final class GameBridge {
                         activeDialog=NativeSlotDialog.show(activity,request,modalDialogs,name->{
                             if(!name.matches("thumb_[A-Za-z0-9_-]{1,100}\\.png"))
                                 throw new IllegalArgumentException("invalid native preview filename");
-                            byte[] png=readSave(name);
-                            return png==null?null:BitmapFactory.decodeByteArray(png,0,png.length);
+                            try{
+                                byte[] png=readSave(name);
+                                return png==null?null:BitmapFactory.decodeByteArray(png,0,png.length);
+                            }catch(Exception error){
+                                DiagnosticLog.failure("save preview",error);
+                                return null;
+                            }
                         });
                         return;
                     }
