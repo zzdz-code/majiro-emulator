@@ -254,9 +254,6 @@ final class GameSettingsOverlay {
         });
         row(panel,"游戏内保存",()->{dismiss();activity.openWindowMenu(3);});
         row(panel,"游戏内读取",()->{dismiss();activity.openWindowMenu(1);});
-        row(panel,"导入 Windows 存档",()->{
-            dismiss();activity.openWindowMenu(GameWindowCommands.IMPORT_WINDOWS_SAVE);
-        });
         row(panel,"游戏内设置",()->{dismiss();activity.openWindowMenu(99);});
         row(panel,"返回上一层（右键）",()->{dismiss();activity.openOriginalMenu();});
         row(panel,"发送 Esc（部分游戏返回）",()->{dismiss();activity.sendGameKey(27);});

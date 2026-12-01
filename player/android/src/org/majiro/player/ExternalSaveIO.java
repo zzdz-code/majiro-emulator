@@ -8,9 +8,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CountDownLatch;
+import java.util.function.BooleanSupplier;
 
 /** One SAF request at a time. The owner VM blocks; UI callbacks never touch VM. */
 public final class ExternalSaveIO {
+    static final String WINDOWS_IMPORT_EXTRA="windows_import_document";
     private static final int REQUEST_FAMILY=0x8000;
     private static final int LIMIT=32*1024*1024;
     private static Request pending;
@@ -28,7 +30,7 @@ public final class ExternalSaveIO {
     }
     private ExternalSaveIO(){}
     public static String exchange(final Activity activity,String action,String data) throws Exception {
-        if(!action.equals("save")&&!action.equals("load")&&!action.equals("windows"))
+        if(!action.equals("save")&&!action.equals("load"))
             throw new IllegalArgumentException("external save action");
         if(data==null||data.length()>LIMIT)throw new IllegalArgumentException("external save size bound");
         final Request request=new Request(action,data);
@@ -43,7 +45,7 @@ public final class ExternalSaveIO {
             try{
                 Intent intent=new Intent(request.action.equals("save")?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType(request.action.equals("windows")?"*/*":"application/octet-stream");
+                intent.setType("application/octet-stream");
                 if(request.action.equals("save"))intent.putExtra(Intent.EXTRA_TITLE,"majiro-checkpoint.mjsav");
                 activity.startActivityForResult(intent,request.requestCode);
             }catch(Exception failure){finish(request,"CANCEL",failure);}
@@ -93,25 +95,36 @@ public final class ExternalSaveIO {
                     }
                     finish(request,"OK",null);
                 }else{
-                    ByteArrayOutputStream bytes=new ByteArrayOutputStream();
-                    try(InputStream stream=activity.getContentResolver().openInputStream(uri)){
-                        if(stream==null)throw new IllegalStateException("external save source unavailable");
-                        byte[] buffer=new byte[65536];int count;
-                        while((count=stream.read(buffer))!=-1){
-                            if(request.cancelled)break;
-                            int limit=request.action.equals("windows")?4*1024*1024:LIMIT;
-                            if(bytes.size()>limit-count)throw new IllegalArgumentException("external save size bound");
-                            bytes.write(buffer,0,count);
-                        }
-                    }
-                    if(request.cancelled){finish(request,"CANCEL",null);return;}
-                    byte[] raw=bytes.toByteArray();
-                    for(byte value:raw)if(value<0)throw new IllegalArgumentException("external portable save must be ASCII");
-                    finish(request,"OK\n"+new String(raw,StandardCharsets.US_ASCII),null);
+                    finish(request,read(activity,uri,LIMIT,()->request.cancelled),null);
                 }
             }catch(Exception failure){finish(request,"CANCEL",failure);}
         }},"majiro-external-save").start();
         return true;
+    }
+    static String readWindowsImport(Activity activity) throws Exception {
+        Intent intent=activity.getIntent();
+        if(!intent.getBooleanExtra(WINDOWS_IMPORT_EXTRA,false))return "CANCEL";
+        Uri uri=intent.getData();
+        intent.removeExtra(WINDOWS_IMPORT_EXTRA);
+        intent.setData(null);
+        if(uri==null||!"content".equals(uri.getScheme()))
+            throw new IllegalArgumentException("Windows import document URI is missing");
+        return read(activity,uri,4*1024*1024,activity::isFinishing);
+    }
+    private static String read(Activity activity,Uri uri,int limit,BooleanSupplier cancelled) throws Exception {
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        try(InputStream stream=activity.getContentResolver().openInputStream(uri)){
+            if(stream==null)throw new IllegalStateException("external save source unavailable");
+            byte[] buffer=new byte[65536];int count;
+            while(!cancelled.getAsBoolean()&&(count=stream.read(buffer))!=-1){
+                if(bytes.size()>limit-count)throw new IllegalArgumentException("external save size bound");
+                bytes.write(buffer,0,count);
+            }
+        }
+        if(cancelled.getAsBoolean())return "CANCEL";
+        byte[] raw=bytes.toByteArray();
+        for(byte value:raw)if(value<0)throw new IllegalArgumentException("external portable save must be ASCII");
+        return "OK\n"+new String(raw,StandardCharsets.US_ASCII);
     }
     public static void cancel(){
         Request request;

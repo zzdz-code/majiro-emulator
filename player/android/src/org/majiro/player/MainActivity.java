@@ -35,6 +35,9 @@ import java.util.concurrent.Executors;
 
 /* JADX INFO: loaded from: classes.dex */
 public final class MainActivity extends Activity {
+    private static final int PICK_WINDOWS_IMPORT = 2;
+    private static final String WINDOWS_IMPORT_GAME = "windows_import_game";
+    private String windowsImportGameId;
     private volatile boolean busy;
     private Ui.Colors colors;
     private volatile boolean destroyed;
@@ -50,6 +53,9 @@ public final class MainActivity extends Activity {
         AppearanceSettings.applyTheme(this);
         super.onCreate(bundle);
         DiagnosticLog.initialize(this);
+        if (bundle != null) {
+            windowsImportGameId = bundle.getString(WINDOWS_IMPORT_GAME);
+        }
         if (bundle == null && ExternalLaunchContract.ACTION_LAUNCH.equals(getIntent().getAction())) {
             if (launchRuntimeModule(getIntent())) {
                 return;
@@ -518,9 +524,38 @@ public final class MainActivity extends Activity {
         startActivityForResult(intent, 1);
     }
 
+    private void chooseWindowsImport(GameLibrary.Entry entry) {
+        if (busy || windowsImportGameId != null) return;
+        windowsImportGameId = entry.id;
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try {
+            startActivityForResult(picker, PICK_WINDOWS_IMPORT);
+        } catch (Exception error) {
+            windowsImportGameId = null;
+            showError("无法选择 Windows 存档", error.getMessage());
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString(WINDOWS_IMPORT_GAME, windowsImportGameId);
+    }
+
     @Override // android.app.Activity
     protected void onActivityResult(int i, int i2, Intent intent) {
         super.onActivityResult(i, i2, intent);
+        if (i == PICK_WINDOWS_IMPORT) {
+            String gameId = windowsImportGameId;
+            windowsImportGameId = null;
+            if (gameId == null || i2 != RESULT_OK || intent == null || intent.getData() == null) return;
+            try {
+                launch(library.current(gameId), null, intent.getData());
+            } catch (Exception error) {
+                showError("无法导入 Windows 存档", error.getMessage());
+            }
+            return;
+        }
         if (i != 1 || i2 != -1 || intent == null || intent.getData() == null) {
             return;
         }
@@ -571,11 +606,18 @@ public final class MainActivity extends Activity {
     }
 
     private void launch(GameLibrary.Entry entry, String str) {
+        launch(entry, str, null);
+    }
+
+    private void launch(GameLibrary.Entry entry, String str, Uri windowsImport) {
         boolean z;
         if (this.busy) {
             return;
         }
         try {
+            if (windowsImport != null && !"content".equals(windowsImport.getScheme())) {
+                throw new IllegalArgumentException("无法访问所选存档文件");
+            }
             entry=this.library.current(entry.id);
             Iterator<UriPermission> it = getContentResolver().getPersistedUriPermissions().iterator();
             while (true) {
@@ -595,6 +637,11 @@ public final class MainActivity extends Activity {
             this.library.played(entry);
             DiagnosticLog.write("launch", entry.id + " " + entry.title);
             Intent intentPutExtra = new Intent(this, (Class<?>) GameActivity.class).putExtra("game_tree", entry.tree).putExtra("game_root", entry.root).putExtra("game_title", entry.title).putExtra("game_id", entry.id);
+            if (windowsImport != null) {
+                intentPutExtra.setData(windowsImport)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    .putExtra(ExternalSaveIO.WINDOWS_IMPORT_EXTRA, true);
+            }
             forwardDiagnostics(intentPutExtra);
             if ("original".equals(str) || "local".equals(str)) {
                 intentPutExtra.putExtra("diagnostic_mode", str);
@@ -602,12 +649,12 @@ public final class MainActivity extends Activity {
             startActivity(intentPutExtra);
         } catch (Exception e) {
             DiagnosticLog.failure("launch", e);
-            showError("无法启动", e.getMessage());
+            showError(windowsImport == null ? "无法启动" : "无法导入 Windows 存档", e.getMessage());
         }
     }
 
     private void details(final GameLibrary.Entry entry) {
-        new AlertDialog.Builder(this).setTitle(entry.title).setItems(new String[]{"重命名", "移出游戏库"}, new DialogInterface.OnClickListener() { // from class: org.majiro.player.MainActivity$$ExternalSyntheticLambda13
+        new AlertDialog.Builder(this).setTitle(entry.title).setItems(new String[]{"重命名", "导入 Windows 存档", "移出游戏库"}, new DialogInterface.OnClickListener() { // from class: org.majiro.player.MainActivity$$ExternalSyntheticLambda13
             @Override // android.content.DialogInterface.OnClickListener
             public final void onClick(DialogInterface dialogInterface, int i) {
                 MainActivity.this.m27lambda$details$13$orgmajiroplayerMainActivity(entry, dialogInterface, i);
@@ -617,6 +664,10 @@ public final class MainActivity extends Activity {
 
     /* JADX INFO: renamed from: lambda$details$13$org-majiro-player-MainActivity, reason: not valid java name */
     /* synthetic */ void m27lambda$details$13$orgmajiroplayerMainActivity(final GameLibrary.Entry entry, DialogInterface dialogInterface, int i) {
+        if (i == 1) {
+            chooseWindowsImport(entry);
+            return;
+        }
         if (i == 0) {
             final EditText editText = new EditText(this);
             editText.setText(entry.title);

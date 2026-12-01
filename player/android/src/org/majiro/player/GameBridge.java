@@ -249,9 +249,9 @@ public final class GameBridge {
     }
     public static void reportWindowMenuResult(String result){
         if("queued".equals(result))return;
-        final String importPrefix="windows-import:";
-        final String message=result!=null&&result.startsWith(importPrefix)
-            ?result.substring(importPrefix.length()):"当前页面暂时无法打开这个游戏菜单";
+        showGameMessage("当前页面暂时无法打开这个游戏菜单");
+    }
+    private static void showGameMessage(String message){
         Context current=context;
         if(current instanceof Activity)((Activity)current).runOnUiThread(()->{
             if(!((Activity)current).isFinishing())
@@ -552,6 +552,7 @@ public final class GameBridge {
         try (InputStream input = context.getAssets().open(path)) { return readBounded(input); }
     }
     public static String service(String action,String value) throws Exception{
+        if(action.equals("windows_import_result")){showGameMessage(value);return "OK";}
         if(action.equals("checker_begin"))return ExternalChecker.begin((Activity)context,value,tree);
         if(action.equals("checker_poll"))return ExternalChecker.poll(value);
         if(action.equals("checker_cancel"))return ExternalChecker.cancel(value);
@@ -1265,6 +1266,7 @@ public final class GameBridge {
         return MovieTextures.play(context,uri,loop,from,to,volume,position);
     }
     public static String externalSave(String action,String data) throws Exception {
+        if(action.equals("windows"))return ExternalSaveIO.readWindowsImport((Activity)context);
         return ExternalSaveIO.exchange((Activity)context,action,data);
     }
     public static synchronized boolean audioFrequency(String id,int hertz) throws Exception {

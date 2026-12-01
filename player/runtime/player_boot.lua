@@ -209,32 +209,47 @@ options.native_present=function()
   system.presented(system.state.present_requested)
 end
 vm:begin('start.mjo')
+local windows_document
+local function windows_import_result(message)
+  HOST.service('windows_import_result',message)
+end
+if HOST.external_save then
+  local ok,result=pcall(HOST.external_save,'windows','')
+  if ok and type(result)=='string' and result:sub(1,3)=='OK\n' then
+    windows_document=result:sub(4)
+  elseif not ok or result~='CANCEL' then
+    if HOST.debug_output then HOST.debug_output('Windows save file: '..tostring(result),'',0)end
+    windows_import_result('无法读取导入文件。请选择电脑端准备的 .mjimport 文件')
+  end
+end
 startup_phase('ready')
 function PLAYER_SIZE()return configuration.width,configuration.height end
-local function import_windows_save()
+local function import_windows_save_when_ready()
   local state=system.state
-  if vm.status~='running' or state.shutdown_requested or system.dialogs.active() or
-     vm.modal_dialog or vm.external_checker or (state.modal_stack and #state.modal_stack>0) or
-     not (state.ui_waiting or state.reading_wait) then
-    return 'windows-import:请在标题画面或正文停下来后导入'
+  if vm.status=='blocked' or vm.status=='finished' or state.shutdown_requested then
+    windows_document=nil
+    windows_import_result('游戏未能完成启动，存档尚未导入')
+    return
   end
+  local root=vm.frames[1]
+  if vm.status~='running' or system.dialogs.active() or vm.modal_dialog or vm.external_checker or
+     (state.modal_stack and #state.modal_stack>0) or (state.invalidate_depth or 0)~=0 or
+     (root and root.on_return and root.on_return.kind=='after_init') or
+     not (vm.waiting and (state.ui_waiting or state.reading_wait or vm.waiting.kind=='input')) then return end
+  local document=windows_document
+  windows_document=nil
   local ok,result=pcall(function()
-    local document=options.external_save('windows','')
-    if document=='CANCEL'then return nil end
-    assert(document:sub(1,3)=='OK\n','无法读取导入文件')
-    return module('runtime/majiro_windows_import.lua').run(document:sub(4),vm,system,options)
+    return module('runtime/majiro_windows_import.lua').run(document,vm,system,options)
   end)
-  if ok then return result and 'windows-import:'..result or 'queued' end
-  if HOST.debug_output then HOST.debug_output('Windows save import: '..tostring(result),'',0)end
-  return 'windows-import:导入失败。请核对游戏版本及存档文件'
+  if ok then windows_import_result(result)
+  else
+    if HOST.debug_output then HOST.debug_output('Windows save import: '..tostring(result),'',0)end
+    windows_import_result('导入失败。请核对游戏版本及存档文件')
+  end
 end
 function PLAYER_TICK(now,event)
   clock=now
   update_online()
-  if event and event.window_command==101 then
-    event.window_command=0
-    system.state.window_menu_result=import_windows_save()
-  end
   system.poll(vm,event)
   local requested=system.state.settings.font_quality
   if requested~=nil then
@@ -242,6 +257,7 @@ function PLAYER_TICK(now,event)
     if quality~=last_font_quality then HOST.service('font_quality',tostring(quality));last_font_quality=quality end
   end
   if not system.dialogs.active()then vm:run(30000)end
+  if windows_document then import_windows_save_when_ready()end
   local state=system.state
   if online then pcall(online.poll,vm,state)end
   -- Source initialization can reach an input menu while redraw is suspended.
