@@ -4,33 +4,41 @@ local function digest(s)
   return type(s)=='string' and #s==64 and not s:find('[^0-9a-f]')
 end
 
-function M.run(document,vm,system,options)
+local function decode(hex)
+  assert(type(hex)=='string' and #hex%2==0 and not hex:find('[^0-9a-f]'),
+    '导入文件包含无效数据')
+  return (hex:gsub('..',function(pair)return string.char(tonumber(pair,16))end))
+end
+
+function M.run(documents,vm,system,options)
   local json=options.modules('runtime/majiro_json.lua')
-  local bundle=json.decode(document,4*1024*1024)
-  assert(type(bundle)=='table' and bundle.format=='MajiroWindowsSaveImport'
-    and bundle.schema==1,'请选择电脑端准备的 .mjimport 文件')
-  assert(digest(bundle.exe_sha256) and type(bundle.scripts)=='table',
-    '导入文件缺少 Windows 游戏版本')
-  local function decode(hex)
-    assert(type(hex)=='string' and #hex%2==0 and not hex:find('[^0-9a-f]'),
-      '导入文件包含无效数据')
-    return (hex:gsub('..',function(pair)return string.char(tonumber(pair,16))end))
+  local bundle
+  if documents.legacy then
+    assert(not(documents.story or documents.system or documents.readmarks),
+      '请单独选择旧版导入包')
+    bundle=json.decode(documents.legacy,4*1024*1024)
+    assert(type(bundle)=='table' and bundle.format=='MajiroWindowsSaveImport'
+      and bundle.schema==1,'旧版导入包无效')
+    assert(digest(bundle.exe_sha256) and type(bundle.scripts)=='table',
+      '导入文件缺少 Windows 游戏版本')
   end
-  local function descriptor(kind,hex)
-    if hex==nil then return nil end
-    assert(type(hex)=='string' and #hex>0 and #hex<=2*1024*1024,'存档文件大小超出限制')
-    local data,sha=options.windows_save_descriptor(kind,decode(hex))
+  local function descriptor(kind)
+    local raw=documents[kind]
+    if bundle and bundle[kind]~=nil then raw=decode(bundle[kind])end
+    if raw==nil then return nil end
+    assert(type(raw)=='string' and #raw>0 and #raw<=1024*1024,'存档文件大小超出限制')
+    local data,sha=options.windows_save_descriptor(kind,raw)
     -- The readmark descriptor expands native bitsets into line numbers.
     local result=json.decode(data,4*1024*1024,kind=='readmarks' and 400000 or nil)
     result.source_sha256=sha
     return result
   end
-  local story=descriptor('story',bundle.story)
-  local global=descriptor('system',bundle.system)
-  local marks=descriptor('readmarks',bundle.readmarks)
+  local story=descriptor('story')
+  local global=descriptor('system')
+  local marks=descriptor('readmarks')
   assert(story or global or marks,'导入文件没有包含存档')
   local manifest={schema=1,source_identity=options.source_identity,
-    native_exe_sha256=bundle.exe_sha256,restore_kind='native_story',scripts={},
+    native_exe_sha256=bundle and bundle.exe_sha256,restore_kind='native_story',scripts={},
     save_sha256=story and story.source_sha256,
     system_save_sha256=global and global.source_sha256,
     readmarks_sha256=marks and marks.source_sha256}
@@ -38,24 +46,31 @@ function M.run(document,vm,system,options)
   local function verify(name)
     local key=name:lower()
     if verified[key]then return verified[key]end
-    local expected=bundle.scripts[key]
-    assert(digest(expected),'导入文件缺少脚本版本：'..name)
     local script=vm.loader(name)
-    assert(script.source_sha256==expected,'存档脚本版本不同：'..name)
     local canonical=script.name:lower()
-    assert(bundle.scripts[canonical]==expected,'无法核对脚本名称：'..name)
-    manifest.scripts[canonical]={sha256=expected,version_identity=manifest.source_identity}
+    if bundle then
+      local expected=bundle.scripts[key]
+      assert(digest(expected) and script.source_sha256==expected and bundle.scripts[canonical]==expected,
+        '存档脚本版本不同：'..name)
+    end
+    manifest.scripts[canonical]={sha256=script.source_sha256,version_identity=manifest.source_identity}
     verified[key]=script
     return script
   end
   verify('start.mjo')
   for _,record in ipairs(vm:export_state().scripts)do verify(record.name)end
-  for _,frame in ipairs(story and story.frames or {})do
-    local name=options.native_decode_bytes(decode(frame.script_bytes_hex))
-    verify(name)
+  for _,record in ipairs(story and story.script_requirements or {})do
+    local name=options.native_decode_bytes(decode(record.script_bytes_hex))
+    local script=verify(name)
+    local positions={}
+    for _,row in ipairs(script.code)do positions[row[1]]=true end
+    for _,offset in ipairs(record.code_offsets)do
+      assert(positions[offset],'存档位置与当前脚本不匹配：'..name)
+    end
   end
   for _,record in ipairs(marks and marks.records or {})do
-    verify(options.native_decode_bytes(decode(record.script_bytes_hex)))
+    local name=options.native_decode_bytes(decode(record.script_bytes_hex))
+    assert(verify(name).line_count==record.line_count,'已读记录与当前脚本不匹配：'..name)
   end
 
   -- Resource handles are process local. Bind matching initialized globals
@@ -85,7 +100,8 @@ function M.run(document,vm,system,options)
       end
     end
   end
-  manifest.verified_same_script_version=true
+  if bundle then manifest.verified_same_script_version=true
+  else manifest.source_binding='native_file_layout' end
   if story then
     local plan=system.saves.plan_native_import(vm,story,manifest,global,marks)
     system.saves.import_native(vm,plan)

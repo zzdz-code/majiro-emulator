@@ -1,12 +1,16 @@
 package org.majiro.player;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
+import android.provider.OpenableColumns;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.function.BooleanSupplier;
 
@@ -101,17 +105,51 @@ public final class ExternalSaveIO {
         }},"majiro-external-save").start();
         return true;
     }
-    static String readWindowsImport(Activity activity) throws Exception {
+    static byte[][] readWindowsImport(Activity activity) throws Exception {
         Intent intent=activity.getIntent();
-        if(!intent.getBooleanExtra(WINDOWS_IMPORT_EXTRA,false))return "CANCEL";
-        Uri uri=intent.getData();
+        if(!intent.getBooleanExtra(WINDOWS_IMPORT_EXTRA,false))return null;
+        ClipData files=intent.getClipData();
         intent.removeExtra(WINDOWS_IMPORT_EXTRA);
-        intent.setData(null);
-        if(uri==null||!"content".equals(uri.getScheme()))
-            throw new IllegalArgumentException("Windows import document URI is missing");
-        return read(activity,uri,4*1024*1024,activity::isFinishing);
+        intent.setClipData(null);
+        if(files==null||files.getItemCount()<1||files.getItemCount()>3)
+            throw new IllegalArgumentException("请选择要导入的 Windows 存档");
+        // Order is shared with windows_import_files in the native host.
+        byte[][] saves=new byte[4][];
+        for(int index=0;index<files.getItemCount();index++){
+            Uri uri=files.getItemAt(index).getUri();
+            if(uri==null||!"content".equals(uri.getScheme()))
+                throw new IllegalArgumentException("无法访问所选存档文件");
+            String name=displayName(activity,uri);
+            int kind;
+            if(name.endsWith(".sav"))kind=0;
+            else if(name.equals("majiro_readmark.mss"))kind=2;
+            else if(name.endsWith(".mss"))kind=1;
+            else if(name.endsWith(".mjimport")&&files.getItemCount()==1)kind=3;
+            else throw new IllegalArgumentException("请选择 .sav 或 .mss 存档文件");
+            if(saves[kind]!=null)
+                throw new IllegalArgumentException("每种存档请只选择一个文件");
+            byte[] data=readBytes(activity,uri,(kind==3?4:1)*1024*1024,activity::isFinishing);
+            if(data==null)return null;
+            if(data.length==0)throw new IllegalArgumentException("所选存档是空文件");
+            saves[kind]=data;
+        }
+        return saves;
+    }
+    private static String displayName(Activity activity,Uri uri) {
+        try(Cursor cursor=activity.getContentResolver().query(
+                uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){
+            if(cursor!=null&&cursor.moveToFirst()&&!cursor.isNull(0))
+                return cursor.getString(0).toLowerCase(Locale.ROOT);
+        }
+        throw new IllegalArgumentException("无法读取存档文件名");
     }
     private static String read(Activity activity,Uri uri,int limit,BooleanSupplier cancelled) throws Exception {
+        byte[] raw=readBytes(activity,uri,limit,cancelled);
+        if(raw==null)return "CANCEL";
+        for(byte value:raw)if(value<0)throw new IllegalArgumentException("external portable save must be ASCII");
+        return "OK\n"+new String(raw,StandardCharsets.US_ASCII);
+    }
+    private static byte[] readBytes(Activity activity,Uri uri,int limit,BooleanSupplier cancelled) throws Exception {
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         try(InputStream stream=activity.getContentResolver().openInputStream(uri)){
             if(stream==null)throw new IllegalStateException("external save source unavailable");
@@ -121,10 +159,7 @@ public final class ExternalSaveIO {
                 bytes.write(buffer,0,count);
             }
         }
-        if(cancelled.getAsBoolean())return "CANCEL";
-        byte[] raw=bytes.toByteArray();
-        for(byte value:raw)if(value<0)throw new IllegalArgumentException("external portable save must be ASCII");
-        return "OK\n"+new String(raw,StandardCharsets.US_ASCII);
+        return cancelled.getAsBoolean()?null:bytes.toByteArray();
     }
     public static void cancel(){
         Request request;

@@ -3,6 +3,7 @@ package org.majiro.player;
 import android.app.Activity;
 import android.content.Context;
 import android.content.ContentResolver;
+import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -54,6 +55,7 @@ public final class GameBridge {
     private static final java.util.concurrent.atomic.AtomicInteger gameButtons=
         new java.util.concurrent.atomic.AtomicInteger();
     private static File gameFiles;
+    private static volatile GameSaveDirectory gameSaveDirectory;
     private static SaveMigration saveMigration;
     private static String legacySaveIdentity;
     private static volatile String mediaError;
@@ -211,6 +213,33 @@ public final class GameBridge {
         if (!gameFiles.isDirectory() && !gameFiles.mkdirs()) throw new IllegalStateException("save directory");
         File companion=new File(context.getFilesDir(),savePrefix+identity+(textMode.equals("local")?"/original":""));
         saveMigration=new SaveMigration(gameFiles,companion);
+        gameSaveDirectory=null;
+        if(savePrefix.equals("games/")){
+            String mode=textMode.equals("local")?"local":"original";
+            String selection=stableKey+"-savedata-"+mode;
+            boolean used=locations.getBoolean(selection,false);
+            boolean writable=fileMode?fileRoot.canWrite():activity.checkUriPermission(tree,
+                android.os.Process.myPid(),android.os.Process.myUid(),Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                ==android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if(writable){
+                try{
+                    GameSaveDirectory destination=fileMode?GameSaveDirectory.open(fileRoot,mode)
+                        :GameSaveDirectory.open(context.getContentResolver(),tree,rootId,mode);
+                    destination.migrate(gameFiles);
+                    if(!used&&!locations.edit().putBoolean(selection,true).commit())
+                        throw new IllegalStateException("无法记录存档目录");
+                    gameSaveDirectory=destination;
+                }catch(Exception error){
+                    if(used)throw new IllegalStateException("无法打开游戏目录中的 savedata 存档",error);
+                    DiagnosticLog.failure("savedata",error);
+                    showGameMessage("无法写入游戏目录的 savedata，本次使用应用内存档");
+                }
+            }else if(used){
+                throw new IllegalStateException("savedata 需要写入权限，请在游戏库重新添加该游戏文件夹");
+            }else{
+                showGameMessage("重新添加游戏文件夹并允许写入后，存档将迁移到游戏目录的 savedata");
+            }
+        }
         DiagnosticLog.write("game","source="+tree+" root="+rootId+" storage="+identity+" requested="+requestedTextMode+" text="+textMode);
         DiagnosticLog.write("runtime","startup phase=java_open elapsed_ms="+
             (android.os.SystemClock.elapsedRealtime()-openBegan));
@@ -530,9 +559,7 @@ public final class GameBridge {
 
     public static byte[] readFile(String name) throws Exception {
         if (name.startsWith("save://")) {
-            File file = saved(name.substring(7));
-            if (!file.isFile()) return null;
-            try (InputStream input = new FileInputStream(file)) { return readBounded(input); }
+            return readSave(name.substring(7));
         }
         PatchManifest manifest=patches();
         if(name.startsWith("patches/images/")){
@@ -776,6 +803,23 @@ public final class GameBridge {
             throw new IllegalArgumentException("invalid save filename");
         return new File(gameFiles, name);
     }
+    private static byte[] readSave(String name) throws Exception {
+        File file=saved(name);
+        GameSaveDirectory directory=gameSaveDirectory;
+        if(directory!=null)return directory.read(name);
+        if(!file.isFile())return null;
+        try(InputStream input=new FileInputStream(file)){return readBounded(input);}
+    }
+    private static void writeSave(String name,byte[] bytes) throws Exception {
+        File file=saved(name);
+        GameSaveDirectory directory=gameSaveDirectory;
+        if(directory!=null){directory.write(name,bytes);return;}
+        File pending=saved(name+".writing");
+        try(FileOutputStream output=new FileOutputStream(pending)){
+            output.write(bytes);output.getFD().sync();
+        }
+        Os.rename(pending.getAbsolutePath(),file.getAbsolutePath());
+    }
 
     private static String hex(byte[] bytes) {
         StringBuilder result = new StringBuilder();
@@ -815,7 +859,8 @@ public final class GameBridge {
                         activeDialog=NativeSlotDialog.show(activity,request,modalDialogs,name->{
                             if(!name.matches("thumb_[A-Za-z0-9_-]{1,100}\\.png"))
                                 throw new IllegalArgumentException("invalid native preview filename");
-                            return BitmapFactory.decodeFile(saved(name).getAbsolutePath());
+                            byte[] png=readSave(name);
+                            return png==null?null:BitmapFactory.decodeByteArray(png,0,png.length);
                         });
                         return;
                     }
@@ -1064,7 +1109,19 @@ public final class GameBridge {
             String[] parts=head.split(" ",-1);
             if(parts.length!=3)throw new IllegalArgumentException("legacy save request");
             int root=Integer.parseInt(parts[1]);
-            if(parts[0].equals("save_legacy_copy")){saveMigration.copy(root,parts[2]);return "OK";}
+            if(parts[0].equals("save_legacy_copy")){
+                if(!parts[2].matches("(?:[0-9a-f]{64}\\.mjb|thumb_[0-9a-f]{64}\\.png)"))
+                    throw new IllegalArgumentException("legacy copy requires an immutable save object");
+                if(gameSaveDirectory==null)saveMigration.copy(root,parts[2]);
+                else {
+                    byte[] bytes=saveMigration.read(root,parts[2]);
+                    if(bytes==null)throw new IllegalStateException("legacy save object missing");
+                    byte[] existing=readSave(parts[2]);
+                    if(existing==null)writeSave(parts[2],bytes);
+                    else if(!java.util.Arrays.equals(existing,bytes))throw new IllegalStateException("legacy save object collision");
+                }
+                return "OK";
+            }
             byte[] data=saveMigration.read(root,parts[2]);
             return data==null?"OK absent":"OK data\n"+new String(data,StandardCharsets.UTF_8);
         }
@@ -1072,23 +1129,19 @@ public final class GameBridge {
         String action = split < 0 ? head : head.substring(0, split);
         String name = split < 0 ? "" : head.substring(split + 1);
         File file = saved(name);
-        if (action.equals("save_exists")) return file.isFile() ? "OK 1" : "OK 0";
+        if (action.equals("save_exists"))
+            return (gameSaveDirectory==null?file.isFile():gameSaveDirectory.exists(name))?"OK 1":"OK 0";
         if (action.equals("save_read")) {
-            if (!file.isFile()) return "OK absent";
-            try (InputStream input = new FileInputStream(file)) {
-                return "OK data\n" + new String(readBounded(input), StandardCharsets.UTF_8);
-            }
+            byte[] bytes=readSave(name);
+            return bytes==null?"OK absent":"OK data\n"+new String(bytes,StandardCharsets.UTF_8);
         }
         if (action.equals("save_delete")) {
-            if (file.exists() && !file.delete()) throw new IllegalStateException("save deletion failed");
+            if(gameSaveDirectory!=null)gameSaveDirectory.delete(name);
+            else if (file.exists() && !file.delete()) throw new IllegalStateException("save deletion failed");
             return "OK";
         }
         if (action.equals("save_write")) {
-            File pending = saved(name + ".writing");
-            try (FileOutputStream output = new FileOutputStream(pending)) {
-                output.write(body.getBytes(StandardCharsets.UTF_8)); output.getFD().sync();
-            }
-            Os.rename(pending.getAbsolutePath(), file.getAbsolutePath());
+            writeSave(name,body.getBytes(StandardCharsets.UTF_8));
             return "OK";
         }
         throw new IllegalArgumentException("unknown storage operation: " + action);
@@ -1097,13 +1150,11 @@ public final class GameBridge {
     public static void savePng(String name, int width, int height, int[] argb) throws Exception {
         if (!name.startsWith("save://")) throw new IllegalArgumentException("PNG outside save directory");
         Bitmap bitmap = Bitmap.createBitmap(argb, width, height, Bitmap.Config.ARGB_8888);
-        File destination = saved(name.substring(7)), pending = saved(name.substring(7) + ".writing");
-        try (FileOutputStream output = new FileOutputStream(pending)) {
+        try (ByteArrayOutputStream output=new ByteArrayOutputStream()) {
             if (!bitmap.compress(Bitmap.CompressFormat.PNG, 0, output))
                 throw new IllegalStateException("PNG encode failed");
-            output.getFD().sync();
+            writeSave(name.substring(7),output.toByteArray());
         } finally { bitmap.recycle(); }
-        Os.rename(pending.getAbsolutePath(), destination.getAbsolutePath());
     }
 
     public static String cacheMedia(String name, byte[] bytes) throws Exception {
@@ -1266,8 +1317,10 @@ public final class GameBridge {
         return MovieTextures.play(context,uri,loop,from,to,volume,position);
     }
     public static String externalSave(String action,String data) throws Exception {
-        if(action.equals("windows"))return ExternalSaveIO.readWindowsImport((Activity)context);
         return ExternalSaveIO.exchange((Activity)context,action,data);
+    }
+    public static byte[][] windowsImportFiles() throws Exception {
+        return ExternalSaveIO.readWindowsImport((Activity)context);
     }
     public static synchronized boolean audioFrequency(String id,int hertz) throws Exception {
         MediaPlayer player=currentAudio(id);
@@ -1537,5 +1590,6 @@ public final class GameBridge {
         fileRoot=null;
         tree=null;
         rootId=null;
+        gameSaveDirectory=null;
     }
 }

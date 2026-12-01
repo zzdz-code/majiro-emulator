@@ -969,6 +969,26 @@ int external_save(lua_State* state){
     auto text=native_string(result);env->DeleteLocalRef(result);
     lua_pushlstring(state,text.data(),text.size());return 1;
 }
+int windows_import_files(lua_State* state) {
+    auto files = static_cast<jobjectArray>(env->CallStaticObjectMethod(
+        bridge, method("windowsImportFiles", "()[[B")));
+    checked_java();
+    if (!files) { lua_pushnil(state); return 1; }
+    const char* kinds[] = {"story", "system", "readmarks", "legacy"};
+    need(env->GetArrayLength(files) == 4, "Windows import file layout");
+    lua_createtable(state, 0, 4);
+    for (jsize i = 0; i < 4; ++i) {
+        auto file = static_cast<jbyteArray>(env->GetObjectArrayElement(files, i));
+        checked_java();
+        if (!file) continue;
+        auto bytes = native_bytes(file);
+        env->DeleteLocalRef(file);
+        lua_pushlstring(state, reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        lua_setfield(state, -2, kinds[i]);
+    }
+    env->DeleteLocalRef(files);
+    return 1;
+}
 int windows_save_descriptor(lua_State* state) {
     const auto kind = argument(state, 1);
     size_t size = 0;
@@ -1356,7 +1376,7 @@ void host_functions() {
     HOST(script_file_read);HOST(script_file_write);
     HOST(member_names); HOST(identity); HOST(engine_requirements); HOST(image_metadata); HOST(image_asset); HOST(script);
     HOST(graphics); HOST(storage);HOST(external_save); HOST(dialog);HOST(platform); HOST(debug_output);HOST(startup_phase); HOST(load_font);
-    HOST(windows_save_descriptor);
+    HOST(windows_import_files);HOST(windows_save_descriptor);
     HOST(wallpaper); HOST(change_cursor);
     HOST(resize_window);
     HOST(font_filter);

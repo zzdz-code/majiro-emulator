@@ -64,6 +64,14 @@ public final class GameLibrary {
         current(e.id).title=name.trim();save();
     }
     public synchronized void remove(Entry e) throws Exception {entries.remove(current(e.id));save();}
+    Uri savedata(Entry entry) throws Exception {
+        Uri tree=Uri.parse(entry.tree);
+        for(Document child:children(tree,entry.root)){
+            if("savedata".equalsIgnoreCase(child.name)&&DocumentsContract.Document.MIME_TYPE_DIR.equals(child.mime))
+                return DocumentsContract.buildDocumentUriUsingTree(tree,child.id);
+        }
+        return DocumentsContract.buildDocumentUriUsingTree(tree,entry.root);
+    }
     private ArrayList<Document> children(Uri tree,String id) throws Exception {
         ArrayList<Document> result=new ArrayList<Document>();
         try(Cursor cursor=context.getContentResolver().query(

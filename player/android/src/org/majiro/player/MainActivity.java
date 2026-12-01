@@ -2,6 +2,7 @@ package org.majiro.player;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.UriPermission;
@@ -520,7 +521,8 @@ public final class MainActivity extends Activity {
 
     private void choose() {
         Intent intent = new Intent("android.intent.action.OPEN_DOCUMENT_TREE");
-        intent.addFlags(193);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
         startActivityForResult(intent, 1);
     }
 
@@ -528,7 +530,13 @@ public final class MainActivity extends Activity {
         if (busy || windowsImportGameId != null) return;
         windowsImportGameId = entry.id;
         Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            picker.putExtra(DocumentsContract.EXTRA_INITIAL_URI, library.savedata(entry));
+        } catch (Exception error) {
+            DiagnosticLog.failure("savedata picker", error);
+        }
         try {
             startActivityForResult(picker, PICK_WINDOWS_IMPORT);
         } catch (Exception error) {
@@ -548,9 +556,23 @@ public final class MainActivity extends Activity {
         if (i == PICK_WINDOWS_IMPORT) {
             String gameId = windowsImportGameId;
             windowsImportGameId = null;
-            if (gameId == null || i2 != RESULT_OK || intent == null || intent.getData() == null) return;
+            if (gameId == null || i2 != RESULT_OK || intent == null) return;
             try {
-                launch(library.current(gameId), null, intent.getData());
+                ClipData files = intent.getClipData();
+                if (files == null && intent.getData() != null) {
+                    files = ClipData.newRawUri("Windows saves", intent.getData());
+                }
+                if (files == null) return;
+                if (files.getItemCount() > 3) {
+                    throw new IllegalArgumentException("每次最多可选一个剧情存档、一个全局存档和一个已读记录");
+                }
+                for (int index = 0; index < files.getItemCount(); index++) {
+                    Uri file = files.getItemAt(index).getUri();
+                    if (file == null || !"content".equals(file.getScheme())) {
+                        throw new IllegalArgumentException("无法访问所选存档文件");
+                    }
+                }
+                launch(library.current(gameId), null, files);
             } catch (Exception error) {
                 showError("无法导入 Windows 存档", error.getMessage());
             }
@@ -561,7 +583,9 @@ public final class MainActivity extends Activity {
         }
         final Uri data = intent.getData();
         try {
-            getContentResolver().takePersistableUriPermission(data, intent.getFlags() & 1);
+            int flags = intent.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            getContentResolver().takePersistableUriPermission(data, flags);
         } catch (Exception e) {
             DiagnosticLog.write("permission", e.toString());
         }
@@ -609,15 +633,12 @@ public final class MainActivity extends Activity {
         launch(entry, str, null);
     }
 
-    private void launch(GameLibrary.Entry entry, String str, Uri windowsImport) {
+    private void launch(GameLibrary.Entry entry, String str, ClipData windowsImport) {
         boolean z;
         if (this.busy) {
             return;
         }
         try {
-            if (windowsImport != null && !"content".equals(windowsImport.getScheme())) {
-                throw new IllegalArgumentException("无法访问所选存档文件");
-            }
             entry=this.library.current(entry.id);
             Iterator<UriPermission> it = getContentResolver().getPersistedUriPermissions().iterator();
             while (true) {
@@ -638,8 +659,8 @@ public final class MainActivity extends Activity {
             DiagnosticLog.write("launch", entry.id + " " + entry.title);
             Intent intentPutExtra = new Intent(this, (Class<?>) GameActivity.class).putExtra("game_tree", entry.tree).putExtra("game_root", entry.root).putExtra("game_title", entry.title).putExtra("game_id", entry.id);
             if (windowsImport != null) {
-                intentPutExtra.setData(windowsImport)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                intentPutExtra.setClipData(windowsImport);
+                intentPutExtra.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     .putExtra(ExternalSaveIO.WINDOWS_IMPORT_EXTRA, true);
             }
             forwardDiagnostics(intentPutExtra);

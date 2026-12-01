@@ -12,6 +12,11 @@ local function signed(value)return value>=2147483648 and value-4294967296 or val
 local function digest(value)
   return type(value)=='string'and #value==64 and not value:find('[^0-9a-f]')
 end
+local function verified_source(manifest)
+  return (manifest.verified_same_script_version==true and digest(manifest.native_exe_sha256))
+    or (manifest.source_binding=='native_file_layout' and manifest.restore_kind=='native_story'
+      and manifest.native_exe_sha256==nil)
+end
 local function real(bits)
   local sign=bits>=2147483648 and-1 or 1;bits=bits%2147483648
   local exponent=math.floor(bits/8388608);local fraction=bits%8388608
@@ -93,7 +98,7 @@ function M.new(options)
   local api={}
   function api.plan_globals(manifest,live_vm,state,system_native,readmarks_native)
     assert(manifest.schema==1 and manifest.source_identity==options.source_identity
-      and manifest.verified_same_script_version==true and digest(manifest.native_exe_sha256),
+      and verified_source(manifest),
       'native global import source version differs')
     local function load(name)
       local script=live_vm.loader(name)
@@ -113,11 +118,10 @@ function M.new(options)
   function api.plan(native,manifest,baseline,live_vm,system_native,readmarks_native)
     assert(type(manifest)=='table'and manifest.schema==1 and manifest.source_identity==options.source_identity,
       'native import requires an explicit matching source-version manifest')
-    assert(digest(manifest.source_identity)and digest(manifest.native_exe_sha256),
-      'native import original engine identity missing')
+    assert(digest(manifest.source_identity)and verified_source(manifest),
+      'native import source binding missing')
     assert(digest(manifest.save_sha256),'native import save digest missing')
     assert(native.source_sha256==manifest.save_sha256,'native import input bytes do not match verified save')
-    assert(manifest.verified_same_script_version==true,'native save version has not been verified')
     if manifest.restore_kind=='native_story'then
       objects={}
       return options.modules('runtime/majiro_native_state.lua').plan(native,manifest,baseline,live_vm,

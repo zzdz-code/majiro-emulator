@@ -242,6 +242,7 @@ function M.plan(native,manifest,baseline,live_vm,options,decode,value,reset_obje
   end
   packet.state.native_import={schema=1,save_sha256=manifest.save_sha256,
     native_exe_sha256=manifest.native_exe_sha256,source_format=native.format,
+    source_binding=manifest.source_binding,
     serialized_header=native.header_bytes_hex,
     scope='verified source frames, typed native stack and original HOT_RESET reconstruction'}
   packet.state.savepoint={label=decode((native.label_bytes_hex:gsub('..',function(pair)
